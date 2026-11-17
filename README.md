@@ -1,92 +1,138 @@
 # DocuMind
 
-**DocuMind** is a full-stack Retrieval-Augmented Generation (RAG) workspace for document intelligence. Upload documents into isolated workspaces and sessions, get instant AI-generated summaries, keywords, and timelines, and chat with your documents using answers grounded strictly in their content.
+**A full-stack Retrieval-Augmented Generation (RAG) workspace for document intelligence.**
+
+Upload documents into isolated workspaces, get instant summaries, keywords, timelines and entities, and chat with your files through answers grounded strictly in their content, with citations.
+
+![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js-15-000000?logo=nextdotjs&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-orchestration-1C3C3C)
+![Pinecone](https://img.shields.io/badge/Pinecone-vector%20DB-000000)
+
+<!-- Add a screenshot or demo GIF here, e.g.:
+![DocuMind workspace](docs/screenshot.png)
+-->
 
 ---
 
-## ✨ Features
+## Table of Contents
 
-- **Session-based workspaces** — create, rename, and delete sessions to keep document collections and conversations isolated per project.
-- **Multi-format ingestion** — PDF, DOCX, XLSX/XLS/CSV, PPTX, HTML, images (PNG/JPG/WEBP/BMP/TIFF), and plain text, all through a single upload flow.
-- **OCR fallback** — scanned PDF pages and image attachments are run through Tesseract OCR when native text extraction comes up short.
-- **Semantic search** — document chunks are embedded and stored in a Pinecone vector index for similarity-based retrieval.
-- **Grounded AI chat** — answers are generated only from retrieved document context (via Groq), with citations back to the source file and page/slide/sheet.
-- **Automatic insights** — every processed document gets an executive summary, keyword list, timeline, and named entities.
-- **Graceful degradation** — if the LLM or vector store is unavailable, the app falls back to local extractive summarization and keyword-frequency heuristics instead of failing outright.
-- **Persistent chat history** — conversations are stored per session and reloaded on return.
-
----
-
-## 🏗️ Tech Stack
-
-**Frontend**
-
-- Next.js 15 (App Router) · React 19 · TypeScript
-- Tailwind CSS (custom glassmorphic "liquid glass" design system)
-- `react-dropzone`, `react-markdown`, `recharts`, `hls.js`, `zustand`, `@tanstack/react-query`
-
-**Backend**
-
-- FastAPI (async) + Uvicorn
-- SQLAlchemy (async) + SQLite (`aiosqlite`)
-- **LangGraph** for orchestrating the retrieval/generation and ingestion/insight pipelines
-- **Groq** for LLM answer generation and insight extraction
-- **Pinecone** (serverless) for vector storage/search
-- `sentence-transformers` (`BAAI/bge-small-en-v1.5`) for local embedding generation
-- PyMuPDF, `python-docx`, `pandas`/`openpyxl`, `python-pptx`, BeautifulSoup, Pillow + Tesseract OCR for document parsing
-- LangChain's `RecursiveCharacterTextSplitter` for chunking
+- [Features](#features)
+- [Architecture](#architecture)
+- [Tech Stack](#tech-stack)
+- [Project Structure](#project-structure)
+- [Getting Started](#getting-started)
+- [Configuration](#configuration)
+- [Deployment](#deployment)
 
 ---
 
-## 📁 Project Structure
+## Features
+
+- **Session-based workspaces:** create, rename and delete sessions to keep document collections and conversations isolated per project.
+- **Multi-format ingestion:** PDF, DOCX, XLSX/XLS/CSV, PPTX, HTML, images (PNG, JPG, WEBP, BMP, TIFF) and plain text through a single upload flow.
+- **OCR fallback:** scanned PDF pages and images are processed with Tesseract when native text extraction falls short.
+- **Semantic search:** document chunks are embedded locally and stored in a Pinecone serverless index for similarity retrieval.
+- **Grounded, cited answers:** responses are generated only from retrieved context (via Groq) and reference the source file and page, slide or sheet.
+- **Automatic insights:** every document receives an executive summary, keywords, a timeline and named entities.
+- **Graceful degradation:** if the LLM or vector store is unavailable, the app falls back to local extractive summarization and keyword-frequency heuristics instead of failing.
+- **Persistent chat history:** conversations are stored per session and restored on return.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Ingestion
+        A[Upload] --> B[Text extraction<br/>+ OCR fallback]
+        B --> C[Chunking]
+        C --> D[Local embeddings<br/>bge-small-en-v1.5]
+        D --> E[(Pinecone)]
+        B --> F[Insights via Groq<br/>summary / keywords / timeline / entities]
+    end
+
+    subgraph Query
+        Q[User question] --> R[Filename-targeted extraction<br/>+ vector search<br/>+ direct-file fallback]
+        E --> R
+        R --> G[Groq: grounded answer<br/>with citations]
+        G --> H[(Chat history)]
+    end
+```
+
+**Ingestion**
+
+1. A document is uploaded to a workspace session, stored on disk and queued for background processing.
+2. Text is extracted per format (with OCR fallback) and split into overlapping chunks.
+3. Chunks are embedded locally and upserted into Pinecone, scoped by workspace and document ID.
+4. The full text is summarized into insights via Groq, with a local NLP fallback.
+
+**Query**
+
+1. A question is answered by combining filename-targeted extraction, vector similarity search and a direct-file fallback into one context set.
+2. The context is passed to Groq to produce a grounded, cited answer.
+3. The question and answer are saved to the session's chat history.
+
+Both pipelines are orchestrated with **LangGraph**.
+
+---
+
+## Tech Stack
+
+| Layer | Technologies |
+| --- | --- |
+| **Frontend** | Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS, Zustand, TanStack Query, react-dropzone, react-markdown, Recharts, hls.js |
+| **Backend** | FastAPI (async), Uvicorn, SQLAlchemy (async) with SQLite (aiosqlite), LangGraph |
+| **AI / Retrieval** | Groq (answer generation, insight extraction), Pinecone (serverless vector store), sentence-transformers `BAAI/bge-small-en-v1.5` (local embeddings), LangChain `RecursiveCharacterTextSplitter` |
+| **Document Parsing** | PyMuPDF, python-docx, pandas + openpyxl, python-pptx, BeautifulSoup, Pillow + Tesseract OCR |
+
+---
+
+## Project Structure
 
 ```
 documind/
 ├── backend/
 │   ├── app/
 │   │   ├── api/v1/
-│   │   │   ├── api.py                # Router aggregation
+│   │   │   ├── api.py                 # Router aggregation
 │   │   │   └── endpoints/
-│   │   │       ├── workspaces.py     # Workspace + session CRUD
-│   │   │       └── documents.py      # Upload, query, document CRUD
+│   │   │       ├── workspaces.py      # Workspace and session CRUD
+│   │   │       └── documents.py       # Upload, query, document CRUD
 │   │   ├── core/
-│   │   │   ├── config.py             # Settings / env loading
-│   │   │   └── database.py           # Async SQLAlchemy engine + schema migration
+│   │   │   ├── config.py              # Settings and env loading
+│   │   │   └── database.py            # Async engine and schema migration
 │   │   ├── graph/
-│   │   │   ├── state.py              # LangGraph state definitions
-│   │   │   ├── nodes.py              # Graph node functions
-│   │   │   ├── workflow.py           # Compiled query & ingestion graphs
-│   │   │   └── __init__.py
+│   │   │   ├── state.py               # LangGraph state definitions
+│   │   │   ├── nodes.py               # Graph node functions
+│   │   │   └── workflow.py            # Compiled query and ingestion graphs
 │   │   ├── models/
-│   │   │   ├── db_models.py          # SQLAlchemy ORM models
-│   │   │   └── schemas.py            # Pydantic request/response schemas
+│   │   │   ├── db_models.py           # SQLAlchemy ORM models
+│   │   │   └── schemas.py             # Pydantic schemas
 │   │   ├── services/
-│   │   │   ├── document_processor.py # Format-specific text extraction + chunking
-│   │   │   ├── pinecone_store.py     # Vector store client
-│   │   │   ├── groq_client.py        # LLM answer generation
-│   │   │   ├── insights_extractor.py # Summary/keyword/timeline/entity generation
-│   │   │   └── rag_service.py        # Bridges API layer to LangGraph pipelines
-│   │   └── main.py                   # FastAPI app entrypoint
-│   ├── storage/                      # Uploaded files + SQLite DB (gitignored)
+│   │   │   ├── document_processor.py  # Format-specific extraction and chunking
+│   │   │   ├── pinecone_store.py      # Vector store client
+│   │   │   ├── groq_client.py         # LLM answer generation
+│   │   │   ├── insights_extractor.py  # Summary, keywords, timeline, entities
+│   │   │   └── rag_service.py         # Bridges API layer to LangGraph pipelines
+│   │   └── main.py                    # FastAPI entrypoint
+│   ├── storage/                       # Uploaded files and SQLite DB (gitignored)
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
-│   │   ├── app/
-│   │   │   ├── layout.tsx            # Root layout (nav + background video)
-│   │   │   ├── page.tsx              # Landing page
-│   │   │   ├── about/, pricing/, product/
-│   │   │   └── workspace/[workspaceId]/page.tsx  # Main workspace UI
-│   │   └── components/
-│   │       ├── Navbar.tsx
-│   │       ├── Background/BackgroundVideo.tsx
-│   │       └── landing/CtaFooter.tsx
+│   │   ├── app/                       # Landing, about, pricing, product pages
+│   │   │   └── workspace/[workspaceId]/page.tsx   # Main workspace UI
+│   │   └── components/                # Navbar, background video, landing sections
 │   └── package.json
+├── build_frontend.py                  # Builds and syncs static frontend into backend/public
 └── README.md
 ```
 
 ---
 
-## ⚙️ Getting Started
+## Getting Started
 
 ### Prerequisites
 
@@ -94,9 +140,9 @@ documind/
 - Node.js 18+
 - A [Groq](https://console.groq.com/) API key
 - A [Pinecone](https://www.pinecone.io/) API key
-- Tesseract OCR installed and available on your system `PATH` (required for scanned PDFs and image uploads)
+- [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) installed and available on your `PATH` (required for scanned PDFs and images)
 
-### Backend Setup
+### Backend
 
 ```bash
 cd backend
@@ -105,7 +151,7 @@ source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-Create a `.env` file in `backend/`:
+Create `backend/.env`:
 
 ```env
 GROQ_API_KEY=your_groq_api_key
@@ -113,15 +159,15 @@ PINECONE_API_KEY=your_pinecone_api_key
 PINECONE_INDEX_NAME=docmind-index
 ```
 
-Run the backend:
+Start the server:
 
 ```bash
 uvicorn app.main:app --reload
 ```
 
-The API will be available at `http://localhost:8000`, with interactive docs at `http://localhost:8000/docs`.
+API: `http://localhost:8000` | Interactive docs: `http://localhost:8000/docs`
 
-### Frontend Setup
+### Frontend
 
 ```bash
 cd frontend
@@ -129,73 +175,59 @@ npm install
 npm run dev
 ```
 
-The app will be available at `http://localhost:3000`.
+App: `http://localhost:3000`
 
-> **Note:** the frontend currently expects the backend at a fixed base URL — set this via your own environment variable / config as needed (e.g. `NEXT_PUBLIC_API_URL`).
-
----
-
-## 🔄 How It Works
-
-1. **Upload** — a document is uploaded to a workspace/session, stored on disk, and queued for background processing.
-2. **Extraction** — text is extracted per format (with OCR fallback for scans/images) and split into overlapping chunks.
-3. **Embedding** — chunks are embedded locally and upserted into Pinecone, scoped by workspace and document ID.
-4. **Insight generation** — the full document text is summarized into an executive summary, keywords, timeline, and entities via Groq (with a local NLP fallback).
-5. **Query** — a user's question is answered by combining filename-targeted extraction, vector similarity search, and a direct-file fallback into a single context set, which is passed to Groq for a grounded, cited answer.
-6. **Persistence** — every question and answer is saved to the session's chat history.
+> **Note:** the frontend currently expects the backend at a fixed base URL. Configure it through your own environment variable, for example `NEXT_PUBLIC_API_URL`.
 
 ---
 
-## 🚀 Deployment to Render (Single Service)
+## Configuration
 
-DocuMind is configured for single-service deployment on [Render](https://render.com), where FastAPI serves both the API and the pre-built static Next.js frontend from `backend/public/`.
+| Variable | Required | Description |
+| --- | --- | --- |
+| `GROQ_API_KEY` | Yes | Groq API key for answer generation and insights |
+| `PINECONE_API_KEY` | Yes | Pinecone API key |
+| `PINECONE_INDEX_NAME` | No | Pinecone index name (default: `docmind-index`) |
+| `SUPABASE_URL` | Production | Supabase project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | Production | Supabase service role secret |
+| `GEMINI_API_KEY` | No | Legacy fallback key |
+| `KEEPALIVE_INTERVAL_SECONDS` | No | Keep-alive ping interval in seconds (default: `600`, keep under `900`) |
+| `PYTHON_VERSION` | Recommended (Render) | Set to `3.12.8` for reliable PyMuPDF, sentence-transformers and PyTorch Linux wheels |
 
-### Deploy Workflow
+---
 
-Whenever you make frontend changes or are preparing a release:
+## Deployment
 
-1. **Build and synchronize the frontend:**
+DocuMind deploys as a **single [Render](https://render.com) web service**: FastAPI serves both the API and the pre-built static Next.js frontend from `backend/public/`.
+
+### Release workflow
+
+1. Build and sync the frontend (compiles Next.js with `output: 'export'` and copies `frontend/out/` into `backend/public/`):
+
    ```bash
    python build_frontend.py
    ```
-   This compiles Next.js with `output: 'export'` and copies the output from `frontend/out/` into `backend/public/`.
 
-2. **Commit and push:**
+2. Commit and push; Render detects the change and redeploys automatically:
+
    ```bash
    git add backend/public
    git commit -m "build: update static frontend"
    git push origin main
    ```
-   Render automatically detects changes and triggers a deployment.
 
-### Render Service Settings
-
-In your Render Dashboard, create a **Web Service** connected to your repository with the following settings:
+### Render service settings
 
 | Setting | Value |
 | --- | --- |
-| **Root Directory** | `backend` |
-| **Environment** | `Python 3` |
-| **Build Command** | `pip install -r requirements.txt` |
-| **Start Command** | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
-| **Health Check Path** | `/health` |
+| Root Directory | `backend` |
+| Environment | `Python 3` |
+| Build Command | `pip install -r requirements.txt` |
+| Start Command | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
+| Health Check Path | `/health` |
 
-### Environment Variables
+Set the environment variables from the [Configuration](#configuration) table in the Render dashboard under the **Environment** tab.
 
-Configure the following environment variables in the Render Dashboard (**Environment** tab):
+### Keep-alive on the free tier
 
-| Variable Name | Required | Description |
-| --- | --- | --- |
-| `PYTHON_VERSION` | Recommended | Set to `3.12.8` (recommended for reliable PyMuPDF, sentence-transformers & PyTorch Linux wheels) |
-| `GROQ_API_KEY` | Required | Your Groq API key for LLM generation |
-| `PINECONE_API_KEY` | Required | Your Pinecone API key |
-| `PINECONE_INDEX_NAME` | Optional | Pinecone index name (defaults to `docmind-index`) |
-| `SUPABASE_URL` | Required | Your Supabase project URL |
-| `SUPABASE_SERVICE_ROLE_KEY` | Required | Your Supabase service role secret |
-| `GEMINI_API_KEY` | Optional | Legacy fallback key |
-| `KEEPALIVE_INTERVAL_SECONDS` | Optional | Internal keep-alive interval in seconds (default: `600`, keep under 900) |
-
-> **Note on Keep-Alive & Free Tier:** Render automatically defines `RENDER_EXTERNAL_URL`. The built-in heartbeat pings `{RENDER_EXTERNAL_URL}/health` every 10 minutes to prevent the instance from idling. However, Render's free tier suspends instances after 15 minutes of inactivity, and an already sleeping instance cannot wake itself via self-ping. Setting up a free external monitoring service (such as [UptimeRobot](https://uptimerobot.com) or [cron-job.org](https://cron-job.org)) hitting your `/health` endpoint every 5–10 minutes is strongly recommended as a backup.
-
----
-
+Render defines `RENDER_EXTERNAL_URL` automatically, and the built-in heartbeat pings `{RENDER_EXTERNAL_URL}/health` every 10 minutes. However, the free tier suspends instances after 15 minutes of inactivity, and a sleeping instance cannot wake itself. As a backup, use a free external monitor such as [UptimeRobot](https://uptimerobot.com) or [cron-job.org](https://cron-job.org) to hit `/health` every 5 to 10 minutes.
