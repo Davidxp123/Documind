@@ -1,10 +1,11 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from typing import List, Optional, Any, Dict
-from datetime import datetime
+
 
 class WorkspaceCreate(BaseModel):
     name: str
     description: Optional[str] = None
+
 
 class WorkspaceResponse(BaseModel):
     id: str
@@ -15,6 +16,7 @@ class WorkspaceResponse(BaseModel):
     class Config:
         from_attributes = True
 
+
 class DocumentResponse(BaseModel):
     id: str
     session_id: Optional[str] = None
@@ -22,8 +24,12 @@ class DocumentResponse(BaseModel):
     filename: str
     file_type: str
     file_size: int = 0
-    status: str = "pending"
+    status: str = "queued"
+    stage: Optional[int] = None
+    stage_label: Optional[str] = None
+    error: Optional[str] = None
     page_count: int = 0
+    chunk_count: int = 0
     summary: Optional[str] = None
     keywords: Optional[List[str]] = None
     timeline: Optional[List[Any]] = None
@@ -34,8 +40,10 @@ class DocumentResponse(BaseModel):
     class Config:
         from_attributes = True
 
+
 class SessionCreate(BaseModel):
     name: str
+
 
 class SessionResponse(BaseModel):
     id: str
@@ -47,14 +55,17 @@ class SessionResponse(BaseModel):
     class Config:
         from_attributes = True
 
+
 class SessionAssignRequest(BaseModel):
     session_id: Optional[str] = None
+
 
 class ChatQueryRequest(BaseModel):
     query: str
     workspace_id: Optional[str] = "default"
     session_id: Optional[str] = None
     doc_ids: Optional[List[str]] = None
+
 
 class ChatMessageResponse(BaseModel):
     id: str

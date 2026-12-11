@@ -44,6 +44,9 @@ type DocumentStatus = {
   keywords?: string[];
   timeline?: any[];
   entities?: string[];
+  stage?: number;
+  stage_label?: string;
+  error?: string | null;
   created_at: string;
 };
 
@@ -101,6 +104,25 @@ export default function WorkspacePage() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
+  const [sending, setSending] = useState(false);
+
+  const extractApiError = async (response: Response, fallback: string): Promise<string> => {
+    try {
+      const text = await response.text();
+      if (!text) return fallback;
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed?.detail) return String(parsed.detail);
+      } catch {
+        // plain text error
+      }
+      return text;
+    } catch {
+      return fallback;
+    }
+  };
 
   // Authentication guard
   useEffect(() => {
@@ -324,9 +346,9 @@ export default function WorkspacePage() {
         fetchSessionMessages(firstSessionId);
         fetchSessionDocuments(firstSessionId);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.warn('Workspace sessions fetch error:', err);
-      await createDefaultSession();
+      setError(err?.message || 'Unable to load sessions. Please check backend/Supabase status.');
     }
   }, [getAccessToken, workspaceId, createDefaultSession, fetchSessionMessages, fetchSessionDocuments]);
 
@@ -361,63 +383,116 @@ export default function WorkspacePage() {
     };
   }, []);
 
-  const pollDocumentStatus = async (docId: string | null) => {
-    if (!docId) return;
-    setIsProcessing(true);
-    setProcessingStage(1); // Upload Complete
+  const statusToStage = (doc: DocumentStatus): number => {
+    if (typeof doc.stage === 'number' && doc.stage >= 1 && doc.stage <= 5) {
+      return doc.stage;
+    }
+    const s = (doc.status || '').toLowerCase();
+    if (s === 'queued' || s === 'pending') return 1;
+    if (s === 'extracting' || s === 'processing') return 2;
+    if (s === 'embedding') return 3;
+    if (s === 'analyzing') return 4;
+    if (s === 'ready' || s === 'completed') return 5;
+    return 5;
+  };
 
-    let count = 0;
-    const token = await getAccessToken();
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
 
-    const interval = setInterval(async () => {
-      count += 1;
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      stopPolling();
+    };
+  }, [stopPolling]);
 
-      try {
-        if (currentSessionId && token) {
-          const response = await fetch(`${API_BASE}/documents/session/${currentSessionId}/documents`, {
+  const pollDocumentStatus = useCallback(
+    async (docId: string | null) => {
+      if (!docId || !currentSessionId) return;
+      stopPolling();
+      setIsProcessing(true);
+      setProcessingStage(1); // Upload Complete
+
+      let delayMs = 1500;
+      const targetSessionId = currentSessionId;
+
+      const tick = async () => {
+        if (!isMountedRef.current) return;
+        if (typeof document !== 'undefined' && document.hidden) {
+          pollTimerRef.current = setTimeout(tick, 2000);
+          return;
+        }
+
+        const token = await getAccessToken();
+        if (!token) {
+          setIsProcessing(false);
+          return;
+        }
+
+        try {
+          const response = await fetch(`${API_BASE}/documents/session/${targetSessionId}/documents`, {
             headers: {
               Authorization: `Bearer ${token}`,
             },
           });
           if (response.ok) {
             const docs: DocumentStatus[] = await response.json();
+            if (!isMountedRef.current) return;
+
             setSessions((prev) =>
-              prev.map((s) => (s.id === currentSessionId ? { ...s, docs } : s))
+              prev.map((s) => (s.id === targetSessionId ? { ...s, docs } : s))
             );
 
             const doc = docs.find((item) => item.id === docId);
             if (doc) {
-              if (doc.status === 'processing') {
-                if (count === 1) setProcessingStage(2); // Extraction
-                else if (count === 2) setProcessingStage(3); // Embedding
-                else setProcessingStage(4); // Analysis
-              } else if (doc.status === 'completed' || doc.status.startsWith('failed') || count >= 25) {
-                clearInterval(interval);
+              const s = (doc.status || '').toLowerCase();
+              if (s === 'ready' || s === 'completed') {
                 setIsProcessing(false);
-                setProcessingStage(5); // Ready
-
-                if (doc.status.startsWith('failed')) {
-                  setError(`Document processing failed: ${doc.status}`);
-                }
+                setProcessingStage(5);
+                return;
               }
+              if (s.startsWith('failed')) {
+                setIsProcessing(false);
+                setProcessingStage(5);
+                setError(`Document processing failed: ${doc.error || doc.status}`);
+                return;
+              }
+              setProcessingStage(statusToStage(doc));
             }
           }
+        } catch {
+          // transient error: keep polling with backoff
         }
-      } catch (err) {
-        if (count >= 15) {
-          clearInterval(interval);
-          setIsProcessing(false);
-          setProcessingStage(5);
+
+        delayMs = Math.min(5000, Math.round(delayMs * 1.35));
+        if (isMountedRef.current) {
+          pollTimerRef.current = setTimeout(tick, delayMs);
         }
-      }
-    }, 1500);
-  };
+      };
+
+      pollTimerRef.current = setTimeout(tick, delayMs);
+    },
+    [currentSessionId, getAccessToken, stopPolling]
+  );
 
   const handleSend = async () => {
-    if (!input.trim() || !currentSessionId) return;
+    if (!input.trim() || !currentSessionId || sending) return;
 
-    const pendingDocs = currentSession.docs.filter(
-      (d) => d.status === 'pending' || d.status === 'processing'
+    const activeStatuses = new Set([
+      'queued',
+      'pending',
+      'extracting',
+      'embedding',
+      'analyzing',
+      'processing',
+    ]);
+    const pendingDocs = currentSession.docs.filter((d) =>
+      activeStatuses.has((d.status || '').toLowerCase())
     );
     if (pendingDocs.length > 0) {
       const warningMessage =
@@ -429,6 +504,7 @@ export default function WorkspacePage() {
 
     const currentQuery = input.trim();
     setInput('');
+    setSending(true);
     const updatedMessages: { role: 'user' | 'assistant'; text: string }[] = [
       ...currentMessages,
       { role: 'user', text: currentQuery },
@@ -439,25 +515,106 @@ export default function WorkspacePage() {
     const token = await getAccessToken();
     if (!token) {
       setError('You must be logged in to send messages.');
+      setSending(false);
       return;
     }
 
+    const reqBody = JSON.stringify({
+      workspace_id: workspaceId,
+      session_id: currentSessionId,
+      query: currentQuery,
+      doc_ids: currentSession.docs.map((d) => d.id),
+    });
+
     try {
+      const streamResp = await fetch(`${API_BASE}/documents/query/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: reqBody,
+      });
+
+      if (streamResp.status === 429 || streamResp.status === 503 || streamResp.status === 413) {
+        throw new Error(await extractApiError(streamResp, 'Request failed.'));
+      }
+
+      if (streamResp.ok && streamResp.body) {
+        const reader = streamResp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let accumulated = '';
+        let addedBubble = false;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) continue;
+            const jsonStr = trimmed.slice(5).trim();
+            if (!jsonStr) continue;
+            try {
+              const evt = JSON.parse(jsonStr);
+              if (evt.error) {
+                throw new Error(evt.error);
+              }
+              if (evt.token) {
+                accumulated += evt.token;
+                if (!addedBubble) {
+                  addedBubble = true;
+                  updateSessionMessages([
+                    ...updatedMessages,
+                    { role: 'assistant', text: accumulated },
+                  ]);
+                } else {
+                  setSessions((prev) =>
+                    prev.map((s) => {
+                      if (s.id !== currentSessionId) return s;
+                      const msgs = [...s.messages];
+                      if (msgs.length > 0 && msgs[msgs.length - 1].role === 'assistant') {
+                        msgs[msgs.length - 1] = { role: 'assistant', text: accumulated };
+                      }
+                      return { ...s, messages: msgs };
+                    })
+                  );
+                }
+              }
+            } catch (parseErr: any) {
+              if (parseErr?.message && !String(parseErr.message).includes('JSON')) {
+                throw parseErr;
+              }
+            }
+          }
+        }
+
+        if (!addedBubble) {
+          appendSessionMessage({
+            role: 'assistant',
+            text: accumulated || 'No answer returned from the workspace documents.',
+          });
+        }
+        return;
+      }
+
+      // Fallback to non-streaming endpoint
       const response = await fetch(`${API_BASE}/documents/query`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({
-          workspace_id: workspaceId,
-          session_id: currentSessionId,
-          query: currentQuery,
-          doc_ids: currentSession.docs.map((d) => d.id),
-        }),
+        body: reqBody,
       });
 
-      if (!response.ok) throw new Error(await response.text());
+      if (!response.ok) {
+        throw new Error(await extractApiError(response, 'Failed to fetch answer.'));
+      }
       const result = await response.json();
       appendSessionMessage({
         role: 'assistant',
@@ -470,11 +627,13 @@ export default function WorkspacePage() {
         role: 'assistant',
         text: 'Sorry, I encountered an issue retrieving the answer from the document context. Please try again.',
       });
+    } finally {
+      setSending(false);
     }
   };
 
   const onDrop = async (acceptedFiles: File[]) => {
-    if (!acceptedFiles.length || !currentSessionId) return;
+    if (!acceptedFiles.length || !currentSessionId || uploading) return;
     setError(null);
     setUploading(true);
     setIsProcessing(true);
@@ -504,8 +663,8 @@ export default function WorkspacePage() {
         });
 
         if (!response.ok) {
-          const errText = await response.text();
-          throw new Error(errText || 'Upload failed');
+          const errMsg = await extractApiError(response, 'Upload failed');
+          throw new Error(errMsg);
         }
 
         const data = await response.json();
@@ -944,14 +1103,14 @@ export default function WorkspacePage() {
                         <span className="text-[10px] text-white/50 uppercase">
                           {doc.file_type.toUpperCase()} · {formatFileSize(doc.file_size)}
                         </span>
-                        {doc.status !== 'completed' && (
+                        {doc.status !== 'ready' && doc.status !== 'completed' && (
                           <span
                             className={`text-[9px] px-1.5 py-0.2 rounded-md max-w-[85px] truncate font-medium ${
                               doc.status.startsWith('failed')
                                 ? 'bg-red-500/20 text-red-300 border border-red-500/30'
                                 : 'bg-purple-500/20 text-purple-300 border border-purple-500/30'
                             }`}
-                            title={doc.status}
+                            title={doc.error || doc.status}
                           >
                             {doc.status.startsWith('failed') ? 'Failed' : 'Processing'}
                           </span>
@@ -1292,7 +1451,7 @@ export default function WorkspacePage() {
               <button
                 type="button"
                 onClick={handleSend}
-                disabled={!input.trim() || uploading}
+                disabled={!input.trim() || uploading || sending}
                 className="liquid-glass-strong rounded-xl px-4 py-2.5 text-white disabled:opacity-40 hover:bg-white/20 transition-all flex items-center gap-1.5 text-xs font-medium"
               >
                 <span>Send</span>

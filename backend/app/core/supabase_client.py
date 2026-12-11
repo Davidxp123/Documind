@@ -1,24 +1,35 @@
-import os
+import logging
+from typing import Optional
 from supabase import create_client, Client
 from app.core.config import settings
 
-# Load SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY
-SUPABASE_URL = os.getenv("SUPABASE_URL", "")
-SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+logger = logging.getLogger("docmind.supabase")
 
-supabase_admin: Client | None = None
+supabase_admin: Optional[Client] = None
 
-if SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY:
-    try:
-        supabase_admin = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
-        print("[INFO] Supabase Admin Client initialized successfully.")
-    except Exception as e:
-        print(f"[ERROR] Failed to initialize Supabase Admin Client: {e}")
-        supabase_admin = None
-else:
-    print("[WARN] SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY not configured.")
+
+def init_supabase_admin() -> Optional[Client]:
+    global supabase_admin
+    if supabase_admin is not None:
+        return supabase_admin
+
+    if settings.SUPABASE_URL and settings.SUPABASE_SERVICE_ROLE_KEY:
+        try:
+            supabase_admin = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+            logger.info("Supabase Admin Client initialized")
+        except Exception as exc:
+            logger.error("Failed to initialize Supabase Admin Client: %s", exc)
+            supabase_admin = None
+    else:
+        logger.warning("SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY not configured")
+    return supabase_admin
+
 
 def get_supabase_admin() -> Client:
     if supabase_admin is None:
-        raise RuntimeError("Supabase Admin Client is not initialized. Please verify SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.")
+        init_supabase_admin()
+    if supabase_admin is None:
+        raise RuntimeError(
+            "Supabase Admin Client is not initialized. Verify SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY."
+        )
     return supabase_admin

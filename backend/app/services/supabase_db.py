@@ -1,487 +1,491 @@
-import uuid
+import asyncio
 import datetime
-import json
-import sqlite3
+import logging
 import os
-from typing import List, Optional, Dict, Any
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
+
 from app.core.config import settings
 from app.core.supabase_client import get_supabase_admin
 
-def _get_sqlite_conn():
-    db_path = os.path.join(settings.STORAGE_DIR, "sqlite", "docmind.db")
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    # Ensure tables exist in SQLite
-    with conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                workspace_id TEXT,
-                user_id TEXT,
-                name TEXT NOT NULL,
-                created_at TIMESTAMP,
-                updated_at TIMESTAMP
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS documents (
-                id TEXT PRIMARY KEY,
-                workspace_id TEXT,
-                session_id TEXT,
-                filename TEXT NOT NULL,
-                file_type TEXT NOT NULL,
-                file_path TEXT,
-                file_size INTEGER,
-                status TEXT DEFAULT 'pending',
-                page_count INTEGER DEFAULT 0,
-                summary TEXT,
-                keywords TEXT,
-                timeline TEXT,
-                entities TEXT,
-                metadata_json TEXT,
-                created_at TIMESTAMP
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS chat_messages (
-                id TEXT PRIMARY KEY,
-                workspace_id TEXT,
-                session_id TEXT,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                citations TEXT,
-                timestamp TIMESTAMP
-            )
-        """)
-    return conn
+logger = logging.getLogger("docmind.db")
+
+
+def _utcnow_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
 
 class SupabaseDBService:
+    """Stateless Supabase Postgres + Storage data access layer (service-role, user_id-scoped)."""
+
+    # ------------------------------------------------------------------
+    # Startup Schema Self-Check
+    # ------------------------------------------------------------------
     @staticmethod
-    def create_session(user_id: str, name: str, session_id: Optional[str] = None) -> Dict[str, Any]:
+    def _check_schema_sync() -> Tuple[bool, List[str]]:
+        missing: List[str] = []
+        try:
+            sb = get_supabase_admin()
+        except Exception as exc:
+            logger.error("Schema self-check skipped: Supabase admin client unavailable: %s", exc)
+            return False, ["supabase_client"]
+
+        for table in ("sessions", "documents", "messages"):
+            try:
+                sb.table(table).select("id").limit(1).execute()
+            except Exception as exc:
+                missing.append(table)
+                logger.error(
+                    "SCHEMA CHECK FAILED: Table 'public.%s' is missing or unreachable (%s). "
+                    "Run backend/schema.sql in your Supabase SQL Editor to create tables and reload schema cache.",
+                    table,
+                    exc,
+                )
+        return len(missing) == 0, missing
+
+    @classmethod
+    async def check_schema_health(cls) -> Tuple[bool, List[str]]:
+        return await asyncio.to_thread(cls._check_schema_sync)
+
+    # ------------------------------------------------------------------
+    # Sessions
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _create_session_sync(user_id: str, name: str, session_id: Optional[str] = None) -> Dict[str, Any]:
         s_id = session_id or str(uuid.uuid4())
-        now = datetime.datetime.utcnow().isoformat()
+        now = _utcnow_iso()
         data = {
             "id": s_id,
             "user_id": user_id,
             "name": name,
             "created_at": now,
-            "updated_at": now
+            "updated_at": now,
         }
-        try:
-            sb = get_supabase_admin()
-            res = sb.table("sessions").insert(data).execute()
-            if res.data and len(res.data) > 0:
-                return res.data[0]
-            return data
-        except Exception as e:
-            # Fallback to local SQLite scoped by user_id
-            conn = _get_sqlite_conn()
-            with conn:
-                conn.execute(
-                    "INSERT OR REPLACE INTO sessions (id, workspace_id, user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (s_id, "default", user_id, name, now, now)
-                )
-            return data
+        sb = get_supabase_admin()
+        res = sb.table("sessions").insert(data).execute()
+        if res.data:
+            return res.data[0]
+        return data
+
+    @classmethod
+    async def create_session(cls, user_id: str, name: str, session_id: Optional[str] = None) -> Dict[str, Any]:
+        return await asyncio.to_thread(cls._create_session_sync, user_id, name, session_id)
 
     @staticmethod
-    def list_sessions(user_id: str) -> List[Dict[str, Any]]:
-        try:
-            sb = get_supabase_admin()
-            res = sb.table("sessions").select("*").eq("user_id", user_id).order("updated_at", desc=True).execute()
-            return res.data or []
-        except Exception as e:
-            conn = _get_sqlite_conn()
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT id, user_id, name, created_at, updated_at FROM sessions WHERE user_id = ? ORDER BY updated_at DESC",
-                (user_id,)
-            )
-            rows = cursor.fetchall()
-            return [
-                {
-                    "id": r["id"],
-                    "user_id": r["user_id"],
-                    "name": r["name"],
-                    "created_at": str(r["created_at"]),
-                    "updated_at": str(r["updated_at"])
-                }
-                for r in rows
-            ]
+    def _list_sessions_sync(user_id: str, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
+        sb = get_supabase_admin()
+        res = (
+            sb.table("sessions")
+            .select("id,user_id,name,created_at,updated_at")
+            .eq("user_id", user_id)
+            .order("updated_at", desc=True)
+            .range(offset, offset + max(1, limit) - 1)
+            .execute()
+        )
+        return res.data or []
+
+    @classmethod
+    async def list_sessions(cls, user_id: str, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
+        return await asyncio.to_thread(cls._list_sessions_sync, user_id, limit, offset)
 
     @staticmethod
-    def get_session(session_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    def _get_session_sync(session_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+        sb = get_supabase_admin()
+        res = (
+            sb.table("sessions")
+            .select("id,user_id,name,created_at,updated_at")
+            .eq("id", session_id)
+            .eq("user_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        if res.data:
+            return res.data[0]
+        return None
+
+    @classmethod
+    async def get_session(cls, session_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+        return await asyncio.to_thread(cls._get_session_sync, session_id, user_id)
+
+    @staticmethod
+    def _update_session_sync(session_id: str, user_id: str, name: str) -> Optional[Dict[str, Any]]:
+        now = _utcnow_iso()
+        sb = get_supabase_admin()
+        res = (
+            sb.table("sessions")
+            .update({"name": name, "updated_at": now})
+            .eq("id", session_id)
+            .eq("user_id", user_id)
+            .execute()
+        )
+        if res.data:
+            return res.data[0]
+        return None
+
+    @classmethod
+    async def update_session(cls, session_id: str, user_id: str, name: str) -> Optional[Dict[str, Any]]:
+        return await asyncio.to_thread(cls._update_session_sync, session_id, user_id, name)
+
+    @staticmethod
+    def _touch_session_sync(session_id: str, user_id: Optional[str] = None) -> None:
         try:
             sb = get_supabase_admin()
-            query = sb.table("sessions").select("*").eq("id", session_id)
+            q = sb.table("sessions").update({"updated_at": _utcnow_iso()}).eq("id", session_id)
             if user_id:
-                query = query.eq("user_id", user_id)
-            res = query.execute()
-            if res.data and len(res.data) > 0:
-                return res.data[0]
-            return None
-        except Exception as e:
-            conn = _get_sqlite_conn()
-            cursor = conn.cursor()
-            if user_id:
-                cursor.execute("SELECT * FROM sessions WHERE id = ? AND user_id = ?", (session_id, user_id))
-            else:
-                cursor.execute("SELECT * FROM sessions WHERE id = ?", (session_id,))
-            r = cursor.fetchone()
-            if not r:
-                return None
-            return {
-                "id": r["id"],
-                "user_id": r["user_id"],
-                "name": r["name"],
-                "created_at": str(r["created_at"]),
-                "updated_at": str(r["updated_at"])
-            }
+                q = q.eq("user_id", user_id)
+            q.execute()
+        except Exception as exc:
+            logger.debug("touch_session failed for %s: %s", session_id, exc)
+
+    @classmethod
+    async def touch_session(cls, session_id: str, user_id: Optional[str] = None) -> None:
+        await asyncio.to_thread(cls._touch_session_sync, session_id, user_id)
 
     @staticmethod
-    def update_session(session_id: str, user_id: str, name: str) -> Optional[Dict[str, Any]]:
-        existing = SupabaseDBService.get_session(session_id, user_id)
-        if not existing:
-            return None
-        now = datetime.datetime.utcnow().isoformat()
-        try:
-            sb = get_supabase_admin()
-            res = sb.table("sessions").update({"name": name, "updated_at": now}).eq("id", session_id).eq("user_id", user_id).execute()
-            if res.data and len(res.data) > 0:
-                return res.data[0]
-            return {"id": session_id, "user_id": user_id, "name": name, "updated_at": now}
-        except Exception as e:
-            conn = _get_sqlite_conn()
-            with conn:
-                conn.execute(
-                    "UPDATE sessions SET name = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-                    (name, now, session_id, user_id)
-                )
-            return {"id": session_id, "user_id": user_id, "name": name, "updated_at": now}
-
-    @staticmethod
-    def touch_session(session_id: str):
-        now = datetime.datetime.utcnow().isoformat()
-        try:
-            sb = get_supabase_admin()
-            sb.table("sessions").update({"updated_at": now}).eq("id", session_id).execute()
-        except Exception:
-            try:
-                conn = _get_sqlite_conn()
-                with conn:
-                    conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
-            except Exception:
-                pass
-
-    @staticmethod
-    def delete_session(session_id: str, user_id: str) -> bool:
-        existing = SupabaseDBService.get_session(session_id, user_id)
+    def _delete_session_sync(session_id: str, user_id: str) -> bool:
+        existing = SupabaseDBService._get_session_sync(session_id, user_id)
         if not existing:
             return False
-        
-        try:
-            sb = get_supabase_admin()
-            try:
-                sb.table("messages").delete().eq("session_id", session_id).execute()
-            except Exception:
-                pass
-            try:
-                sb.table("documents").delete().eq("session_id", session_id).execute()
-            except Exception:
-                pass
-            sb.table("sessions").delete().eq("id", session_id).eq("user_id", user_id).execute()
-        except Exception:
-            conn = _get_sqlite_conn()
-            with conn:
-                conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
-                conn.execute("DELETE FROM documents WHERE session_id = ?", (session_id,))
-                conn.execute("DELETE FROM sessions WHERE id = ? AND user_id = ?", (session_id, user_id))
+        sb = get_supabase_admin()
+        sb.table("messages").delete().eq("session_id", session_id).eq("user_id", user_id).execute()
+        sb.table("documents").delete().eq("session_id", session_id).eq("user_id", user_id).execute()
+        sb.table("sessions").delete().eq("id", session_id).eq("user_id", user_id).execute()
         return True
 
+    @classmethod
+    async def delete_session(cls, session_id: str, user_id: str) -> bool:
+        return await asyncio.to_thread(cls._delete_session_sync, session_id, user_id)
+
+    # ------------------------------------------------------------------
+    # Documents
+    # ------------------------------------------------------------------
     @staticmethod
-    def create_document(session_id: str, user_id: str, filename: str, file_type: str, file_size: int, doc_id: Optional[str] = None, file_path: Optional[str] = None) -> Dict[str, Any]:
-        session = SupabaseDBService.get_session(session_id, user_id)
+    def _create_document_sync(
+        session_id: str,
+        user_id: str,
+        filename: str,
+        file_type: str,
+        size_bytes: int,
+        storage_path: str,
+        doc_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        session = SupabaseDBService._get_session_sync(session_id, user_id)
         if not session:
-            SupabaseDBService.create_session(user_id=user_id, name="Sample-1", session_id=session_id)
+            SupabaseDBService._create_session_sync(user_id=user_id, name="Sample-1", session_id=session_id)
 
         d_id = doc_id or str(uuid.uuid4())
-        now = datetime.datetime.utcnow().isoformat()
+        now = _utcnow_iso()
         meta = {
-            "file_size": file_size,
-            "file_path": file_path or "",
+            "file_size": size_bytes,
+            "storage_path": storage_path,
             "page_count": 0,
             "summary": "",
             "keywords": [],
             "timeline": [],
-            "entities": []
+            "entities": [],
         }
         data = {
             "id": d_id,
+            "user_id": user_id,
             "session_id": session_id,
             "filename": filename,
             "file_type": file_type,
-            "status": "pending",
+            "size_bytes": size_bytes,
+            "storage_path": storage_path,
+            "status": "queued",
+            "page_count": 0,
+            "chunk_count": 0,
+            "summary": "",
+            "keywords": [],
             "metadata": meta,
-            "created_at": now
+            "attempts": 0,
+            "created_at": now,
+            "updated_at": now,
         }
-        try:
-            sb = get_supabase_admin()
-            res = sb.table("documents").insert(data).execute()
-            SupabaseDBService.touch_session(session_id)
-            if res.data and len(res.data) > 0:
-                return res.data[0]
-            return data
-        except Exception as e:
-            conn = _get_sqlite_conn()
-            with conn:
-                conn.execute(
-                    "INSERT OR REPLACE INTO documents (id, workspace_id, session_id, filename, file_type, file_path, file_size, status, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (d_id, "default", session_id, filename, file_type, file_path or "", file_size, "pending", json.dumps(meta), now)
-                )
-            SupabaseDBService.touch_session(session_id)
-            return data
+        sb = get_supabase_admin()
+        res = sb.table("documents").insert(data).execute()
+        SupabaseDBService._touch_session_sync(session_id, user_id)
+        if res.data:
+            return res.data[0]
+        return data
+
+    @classmethod
+    async def create_document(
+        cls,
+        session_id: str,
+        user_id: str,
+        filename: str,
+        file_type: str,
+        size_bytes: int,
+        storage_path: str,
+        doc_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return await asyncio.to_thread(
+            cls._create_document_sync,
+            session_id,
+            user_id,
+            filename,
+            file_type,
+            size_bytes,
+            storage_path,
+            doc_id,
+        )
 
     @staticmethod
-    def get_document(doc_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        try:
-            sb = get_supabase_admin()
-            res = sb.table("documents").select("*").eq("id", doc_id).execute()
-            if res.data and len(res.data) > 0:
-                doc = res.data[0]
-                if user_id:
-                    session = SupabaseDBService.get_session(doc["session_id"], user_id)
-                    if not session:
-                        return None
-                return doc
-        except Exception:
-            pass
+    def _get_document_sync(doc_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+        sb = get_supabase_admin()
+        res = (
+            sb.table("documents")
+            .select("*")
+            .eq("id", doc_id)
+            .eq("user_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        if res.data:
+            return res.data[0]
+        return None
 
-        conn = _get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM documents WHERE id = ?", (doc_id,))
-        r = cursor.fetchone()
-        if not r:
+    @classmethod
+    async def get_document(cls, doc_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+        return await asyncio.to_thread(cls._get_document_sync, doc_id, user_id)
+
+    @staticmethod
+    def _update_document_sync(doc_id: str, fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not fields:
             return None
-        if user_id:
-            session = SupabaseDBService.get_session(r["session_id"], user_id)
-            if not session:
-                return None
+        payload = {**fields, "updated_at": _utcnow_iso()}
+        sb = get_supabase_admin()
+        res = sb.table("documents").update(payload).eq("id", doc_id).execute()
+        if res.data:
+            return res.data[0]
+        return None
 
-        meta_json = r["metadata_json"]
-        meta = {}
-        if meta_json:
-            try:
-                meta = json.loads(meta_json)
-            except Exception:
-                meta = {}
-        if not meta:
-            meta = {
-                "file_size": r["file_size"] or 0,
-                "file_path": r["file_path"],
-                "page_count": r["page_count"] or 0,
-                "summary": r["summary"],
-                "keywords": json.loads(r["keywords"]) if r["keywords"] else [],
-                "timeline": json.loads(r["timeline"]) if r["timeline"] else [],
-                "entities": json.loads(r["entities"]) if r["entities"] else []
-            }
-
-        return {
-            "id": r["id"],
-            "session_id": r["session_id"],
-            "filename": r["filename"],
-            "file_type": r["file_type"],
-            "status": r["status"],
-            "metadata": meta,
-            "created_at": str(r["created_at"])
-        }
+    @classmethod
+    async def update_document(cls, doc_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
+        return await asyncio.to_thread(cls._update_document_sync, doc_id, fields)
 
     @staticmethod
-    def update_document(doc_id: str, status: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, filename: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        try:
-            sb = get_supabase_admin()
-            update_data: Dict[str, Any] = {}
-            if status is not None:
-                update_data["status"] = status
-            if metadata is not None:
-                update_data["metadata"] = metadata
-            if filename is not None:
-                update_data["filename"] = filename
-            
-            if update_data:
-                res = sb.table("documents").update(update_data).eq("id", doc_id).execute()
-                if res.data and len(res.data) > 0:
-                    doc = res.data[0]
-                    if doc.get("session_id"):
-                        SupabaseDBService.touch_session(doc["session_id"])
-                    return doc
-        except Exception:
-            pass
+    def _list_session_documents_sync(
+        session_id: str, user_id: str, limit: int = 100, offset: int = 0
+    ) -> List[Dict[str, Any]]:
+        sb = get_supabase_admin()
+        res = (
+            sb.table("documents")
+            .select(
+                "id,user_id,session_id,filename,file_type,size_bytes,storage_path,"
+                "status,error,page_count,chunk_count,summary,keywords,metadata,created_at,updated_at"
+            )
+            .eq("session_id", session_id)
+            .eq("user_id", user_id)
+            .order("created_at", desc=False)
+            .range(offset, offset + max(1, limit) - 1)
+            .execute()
+        )
+        return res.data or []
 
-        # Update in SQLite
-        conn = _get_sqlite_conn()
-        existing = SupabaseDBService.get_document(doc_id)
-        if not existing:
-            return None
-        
-        current_meta = existing.get("metadata") or {}
-        if metadata is not None:
-            current_meta.update(metadata)
-
-        with conn:
-            if status is not None and metadata is not None:
-                conn.execute(
-                    "UPDATE documents SET status = ?, summary = ?, keywords = ?, timeline = ?, entities = ?, page_count = ?, metadata_json = ? WHERE id = ?",
-                    (
-                        status,
-                        current_meta.get("summary"),
-                        json.dumps(current_meta.get("keywords", [])),
-                        json.dumps(current_meta.get("timeline", [])),
-                        json.dumps(current_meta.get("entities", [])),
-                        current_meta.get("page_count", 0),
-                        json.dumps(current_meta),
-                        doc_id
-                    )
-                )
-            elif status is not None:
-                conn.execute("UPDATE documents SET status = ? WHERE id = ?", (status, doc_id))
-            elif filename is not None:
-                conn.execute("UPDATE documents SET filename = ? WHERE id = ?", (filename, doc_id))
-
-        if existing.get("session_id"):
-            SupabaseDBService.touch_session(existing["session_id"])
-
-        return SupabaseDBService.get_document(doc_id)
+    @classmethod
+    async def list_session_documents(
+        cls, session_id: str, user_id: str, limit: int = 100, offset: int = 0
+    ) -> List[Dict[str, Any]]:
+        return await asyncio.to_thread(cls._list_session_documents_sync, session_id, user_id, limit, offset)
 
     @staticmethod
-    def list_session_documents(session_id: str, user_id: str) -> List[Dict[str, Any]]:
-        session = SupabaseDBService.get_session(session_id, user_id)
-        if not session:
-            return []
-        try:
-            sb = get_supabase_admin()
-            res = sb.table("documents").select("*").eq("session_id", session_id).order("created_at", desc=False).execute()
-            if res.data is not None:
-                return res.data
-        except Exception:
-            pass
+    def _count_documents_sync(user_id: str, session_id: Optional[str] = None) -> int:
+        sb = get_supabase_admin()
+        q = sb.table("documents").select("id", count="exact").eq("user_id", user_id)
+        if session_id:
+            q = q.eq("session_id", session_id)
+        res = q.execute()
+        return int(res.count or 0)
 
-        conn = _get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM documents WHERE session_id = ? ORDER BY created_at ASC", (session_id,))
-        rows = cursor.fetchall()
-        docs = []
-        for r in rows:
-            meta_json = r["metadata_json"]
-            meta = {}
-            if meta_json:
-                try:
-                    meta = json.loads(meta_json)
-                except Exception:
-                    pass
-            if not meta:
-                meta = {
-                    "file_size": r["file_size"] or 0,
-                    "file_path": r["file_path"],
-                    "page_count": r["page_count"] or 0,
-                    "summary": r["summary"],
-                    "keywords": json.loads(r["keywords"]) if r["keywords"] else [],
-                    "timeline": json.loads(r["timeline"]) if r["timeline"] else [],
-                    "entities": json.loads(r["entities"]) if r["entities"] else []
-                }
-            docs.append({
-                "id": r["id"],
-                "session_id": r["session_id"],
-                "filename": r["filename"],
-                "file_type": r["file_type"],
-                "status": r["status"],
-                "metadata": meta,
-                "created_at": str(r["created_at"])
-            })
-        return docs
+    @classmethod
+    async def count_user_documents(cls, user_id: str) -> int:
+        return await asyncio.to_thread(cls._count_documents_sync, user_id, None)
+
+    @classmethod
+    async def count_session_documents(cls, session_id: str, user_id: str) -> int:
+        return await asyncio.to_thread(cls._count_documents_sync, user_id, session_id)
 
     @staticmethod
-    def delete_document(doc_id: str, user_id: str) -> bool:
-        doc = SupabaseDBService.get_document(doc_id, user_id)
-        if not doc:
-            return False
-        try:
-            sb = get_supabase_admin()
-            sb.table("documents").delete().eq("id", doc_id).execute()
-        except Exception:
-            pass
+    def _delete_document_sync(doc_id: str, user_id: str) -> bool:
+        sb = get_supabase_admin()
+        res = sb.table("documents").delete().eq("id", doc_id).eq("user_id", user_id).execute()
+        return bool(res.data)
 
-        conn = _get_sqlite_conn()
-        with conn:
-            conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
-        if doc.get("session_id"):
-            SupabaseDBService.touch_session(doc["session_id"])
-        return True
+    @classmethod
+    async def delete_document(cls, doc_id: str, user_id: str) -> bool:
+        return await asyncio.to_thread(cls._delete_document_sync, doc_id, user_id)
 
+    # ------------------------------------------------------------------
+    # Messages
+    # ------------------------------------------------------------------
     @staticmethod
-    def create_message(session_id: str, user_id: str, role: str, content: str, sources: Optional[List[Any]] = None) -> Dict[str, Any]:
-        session = SupabaseDBService.get_session(session_id, user_id)
-        if not session:
-            SupabaseDBService.create_session(user_id=user_id, name="Sample-1", session_id=session_id)
-
+    def _create_message_sync(
+        session_id: str,
+        user_id: str,
+        role: str,
+        content: str,
+        sources: Optional[List[Any]] = None,
+    ) -> Dict[str, Any]:
         m_id = str(uuid.uuid4())
-        now = datetime.datetime.utcnow().isoformat()
+        now = _utcnow_iso()
         data = {
             "id": m_id,
+            "user_id": user_id,
             "session_id": session_id,
             "role": role,
             "content": content,
             "sources": sources or [],
-            "created_at": now
+            "created_at": now,
         }
-        try:
-            sb = get_supabase_admin()
-            res = sb.table("messages").insert(data).execute()
-            SupabaseDBService.touch_session(session_id)
-            if res.data and len(res.data) > 0:
-                return res.data[0]
-            return data
-        except Exception:
-            conn = _get_sqlite_conn()
-            with conn:
-                conn.execute(
-                    "INSERT INTO chat_messages (id, workspace_id, session_id, role, content, citations, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (m_id, "default", session_id, role, content, json.dumps(sources or []), now)
-                )
-            SupabaseDBService.touch_session(session_id)
-            return data
+        sb = get_supabase_admin()
+        res = sb.table("messages").insert(data).execute()
+        SupabaseDBService._touch_session_sync(session_id, user_id)
+        if res.data:
+            return res.data[0]
+        return data
+
+    @classmethod
+    async def create_message(
+        cls,
+        session_id: str,
+        user_id: str,
+        role: str,
+        content: str,
+        sources: Optional[List[Any]] = None,
+    ) -> Dict[str, Any]:
+        return await asyncio.to_thread(cls._create_message_sync, session_id, user_id, role, content, sources)
 
     @staticmethod
-    def list_session_messages(session_id: str, user_id: str) -> List[Dict[str, Any]]:
-        session = SupabaseDBService.get_session(session_id, user_id)
-        if not session:
-            return []
+    def _list_session_messages_sync(
+        session_id: str, user_id: str, limit: int = 50, before: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        sb = get_supabase_admin()
+        q = (
+            sb.table("messages")
+            .select("id,session_id,role,content,sources,created_at")
+            .eq("session_id", session_id)
+            .eq("user_id", user_id)
+        )
+        if before:
+            q = q.lt("created_at", before)
+        res = q.order("created_at", desc=False).limit(max(1, limit)).execute()
+        return res.data or []
+
+    @classmethod
+    async def list_session_messages(
+        cls, session_id: str, user_id: str, limit: int = 50, before: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        return await asyncio.to_thread(cls._list_session_messages_sync, session_id, user_id, limit, before)
+
+    # ------------------------------------------------------------------
+    # Worker Queue RPC & Metrics
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _claim_next_document_job_sync(worker_id: str, stale_after_minutes: int) -> Optional[Dict[str, Any]]:
+        sb = get_supabase_admin()
+        res = sb.rpc(
+            "claim_next_document_job",
+            {"p_worker": worker_id, "p_stale_after": f"{stale_after_minutes} minutes"},
+        ).execute()
+        if res.data and len(res.data) > 0:
+            return res.data[0]
+        return None
+
+    @classmethod
+    async def claim_next_document_job(cls, worker_id: str, stale_after_minutes: int) -> Optional[Dict[str, Any]]:
+        return await asyncio.to_thread(cls._claim_next_document_job_sync, worker_id, stale_after_minutes)
+
+    @staticmethod
+    def _fail_exhausted_stale_jobs_sync(stale_after_minutes: int) -> int:
+        """Mark jobs stuck in processing states with attempts >= 3 as failed."""
+        cutoff = (
+            datetime.datetime.now(datetime.timezone.utc)
+            - datetime.timedelta(minutes=stale_after_minutes)
+        ).isoformat()
+        sb = get_supabase_admin()
+        res = (
+            sb.table("documents")
+            .update({
+                "status": "failed",
+                "error": "Document processing exceeded maximum retry attempts after worker interruption.",
+                "locked_by": None,
+                "locked_at": None,
+                "updated_at": _utcnow_iso(),
+            })
+            .in_("status", ["extracting", "embedding", "analyzing"])
+            .gte("attempts", 3)
+            .lt("locked_at", cutoff)
+            .execute()
+        )
+        return len(res.data or [])
+
+    @classmethod
+    async def fail_exhausted_stale_jobs(cls, stale_after_minutes: int) -> int:
+        return await asyncio.to_thread(cls._fail_exhausted_stale_jobs_sync, stale_after_minutes)
+
+    @staticmethod
+    def _get_queue_depth_sync() -> Dict[str, int]:
+        sb = get_supabase_admin()
+        queued = sb.table("documents").select("id", count="exact").eq("status", "queued").execute()
+        processing = (
+            sb.table("documents")
+            .select("id", count="exact")
+            .in_("status", ["extracting", "embedding", "analyzing"])
+            .execute()
+        )
+        return {
+            "queued": int(queued.count or 0),
+            "processing": int(processing.count or 0),
+        }
+
+    @classmethod
+    async def get_queue_depth(cls) -> Dict[str, int]:
+        return await asyncio.to_thread(cls._get_queue_depth_sync)
+
+    # ------------------------------------------------------------------
+    # Supabase Storage (Private Bucket)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _upload_to_storage_sync(storage_path: str, local_file_path: str, content_type: str = "application/octet-stream") -> None:
+        sb = get_supabase_admin()
+        bucket = settings.SUPABASE_STORAGE_BUCKET
+        with open(local_file_path, "rb") as f:
+            sb.storage.from_(bucket).upload(
+                path=storage_path,
+                file=f,
+                file_options={"content-type": content_type, "upsert": "true"},
+            )
+
+    @classmethod
+    async def upload_to_storage(cls, storage_path: str, local_file_path: str, content_type: str = "application/octet-stream") -> None:
+        await asyncio.to_thread(cls._upload_to_storage_sync, storage_path, local_file_path, content_type)
+
+    @staticmethod
+    def _download_from_storage_sync(storage_path: str, dest_path: str) -> None:
+        sb = get_supabase_admin()
+        bucket = settings.SUPABASE_STORAGE_BUCKET
+        data = sb.storage.from_(bucket).download(storage_path)
+        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+        with open(dest_path, "wb") as f:
+            f.write(data)
+
+    @classmethod
+    async def download_from_storage(cls, storage_path: str, dest_path: str) -> None:
+        await asyncio.to_thread(cls._download_from_storage_sync, storage_path, dest_path)
+
+    @staticmethod
+    def _delete_from_storage_sync(storage_path: str) -> None:
+        if not storage_path:
+            return
         try:
             sb = get_supabase_admin()
-            res = sb.table("messages").select("*").eq("session_id", session_id).order("created_at", desc=False).execute()
-            if res.data is not None:
-                return res.data
-        except Exception:
-            pass
+            bucket = settings.SUPABASE_STORAGE_BUCKET
+            sb.storage.from_(bucket).remove([storage_path])
+        except Exception as exc:
+            logger.warning("Idempotent storage delete warning for %s: %s", storage_path, exc)
 
-        conn = _get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY timestamp ASC", (session_id,))
-        rows = cursor.fetchall()
-        msgs = []
-        for r in rows:
-            citations_raw = r["citations"]
-            citations = []
-            if citations_raw:
-                try:
-                    citations = json.loads(citations_raw)
-                except Exception:
-                    pass
-            msgs.append({
-                "id": r["id"],
-                "session_id": r["session_id"],
-                "role": r["role"],
-                "content": r["content"],
-                "sources": citations,
-                "created_at": str(r["timestamp"])
-            })
-        return msgs
+    @classmethod
+    async def delete_from_storage(cls, storage_path: str) -> None:
+        await asyncio.to_thread(cls._delete_from_storage_sync, storage_path)

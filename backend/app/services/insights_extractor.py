@@ -109,7 +109,9 @@ Document Content:
                     chat_completion = groq_client.client.chat.completions.create(
                         messages=[{"role": "user", "content": prompt}],
                         model=model_name,
-                        response_format={"type": "json_object"}
+                        response_format={"type": "json_object"},
+                        max_tokens=settings.MAX_OUTPUT_TOKENS,
+                        timeout=settings.LLM_TIMEOUT_SECONDS,
                     )
                     response_text = chat_completion.choices[0].message.content.strip()
                     parsed = json.loads(response_text)

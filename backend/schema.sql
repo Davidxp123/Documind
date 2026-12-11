@@ -1,181 +1,134 @@
 -- =============================================================================
--- DocuMind Schema & Row Level Security (RLS) Policies
+-- DocuMind Schema & Row Level Security (RLS) Policies (Single Source of Truth)
+-- Idempotent: safe to run multiple times in Supabase SQL Editor.
 -- =============================================================================
 
--- Enable UUID extension if not enabled
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+create extension if not exists "pgcrypto";
 
 -- 1. SESSIONS TABLE
-CREATE TABLE IF NOT EXISTS public.sessions (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+-- Note: uses `name` to match existing frontend/backend SessionResponse contract.
+create table if not exists public.sessions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null default 'New Session',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
-
--- Index on sessions.user_id
-CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON public.sessions(user_id);
-CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON public.sessions(updated_at DESC);
 
 -- 2. DOCUMENTS TABLE
-CREATE TABLE IF NOT EXISTS public.documents (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    session_id UUID NOT NULL REFERENCES public.sessions(id) ON DELETE CASCADE,
-    filename TEXT NOT NULL,
-    file_type TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
-    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+create table if not exists public.documents (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  session_id uuid not null references public.sessions(id) on delete cascade,
+  filename text not null,
+  file_type text,
+  size_bytes bigint,
+  storage_path text,
+  status text not null default 'queued'
+    check (status in ('queued','extracting','embedding','analyzing','ready','failed')),
+  error text,
+  page_count int default 0,
+  chunk_count int default 0,
+  summary text,
+  keywords jsonb default '[]'::jsonb,
+  metadata jsonb not null default '{}'::jsonb,
+  attempts int not null default 0,
+  locked_by text,
+  locked_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
--- Index on documents.session_id
-CREATE INDEX IF NOT EXISTS idx_documents_session_id ON public.documents(session_id);
+-- Ensure columns exist if upgrading from an older schema.sql
+alter table public.documents add column if not exists user_id uuid references auth.users(id) on delete cascade;
+alter table public.documents add column if not exists size_bytes bigint;
+alter table public.documents add column if not exists storage_path text;
+alter table public.documents add column if not exists error text;
+alter table public.documents add column if not exists page_count int default 0;
+alter table public.documents add column if not exists chunk_count int default 0;
+alter table public.documents add column if not exists summary text;
+alter table public.documents add column if not exists keywords jsonb default '[]'::jsonb;
+alter table public.documents add column if not exists metadata jsonb not null default '{}'::jsonb;
+alter table public.documents add column if not exists attempts int not null default 0;
+alter table public.documents add column if not exists locked_by text;
+alter table public.documents add column if not exists locked_at timestamptz;
+alter table public.documents add column if not exists updated_at timestamptz not null default now();
 
 -- 3. MESSAGES TABLE
-CREATE TABLE IF NOT EXISTS public.messages (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    session_id UUID NOT NULL REFERENCES public.sessions(id) ON DELETE CASCADE,
-    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-    content TEXT NOT NULL,
-    sources JSONB NOT NULL DEFAULT '[]'::jsonb,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+create table if not exists public.messages (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  session_id uuid not null references public.sessions(id) on delete cascade,
+  role text not null check (role in ('user','assistant')),
+  content text not null,
+  sources jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
 );
 
--- Index on messages.session_id
-CREATE INDEX IF NOT EXISTS idx_messages_session_id ON public.messages(session_id);
-CREATE INDEX IF NOT EXISTS idx_messages_created_at ON public.messages(created_at ASC);
+alter table public.messages add column if not exists user_id uuid references auth.users(id) on delete cascade;
 
--- =============================================================================
--- ROW LEVEL SECURITY (RLS)
--- =============================================================================
+-- 4. INDEXES
+create index if not exists idx_sessions_user_updated on public.sessions(user_id, updated_at desc);
+create index if not exists idx_documents_user_session on public.documents(user_id, session_id);
+create index if not exists idx_documents_status_created on public.documents(status, created_at);
+create index if not exists idx_messages_session_created on public.messages(session_id, created_at);
 
-ALTER TABLE public.sessions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.documents ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.messages ENABLE ROW LEVEL SECURITY;
+-- 5. ROW LEVEL SECURITY (RLS)
+-- Backend uses service_role (bypasses RLS) and filters by verified JWT user_id.
+-- RLS protects direct access via the anon key.
+alter table public.sessions  enable row level security;
+alter table public.documents enable row level security;
+alter table public.messages  enable row level security;
 
--- Sessions policies
-DROP POLICY IF EXISTS "Users can view own sessions" ON public.sessions;
-CREATE POLICY "Users can view own sessions"
-    ON public.sessions FOR SELECT
-    USING (auth.uid() = user_id);
+drop policy if exists "own sessions"  on public.sessions;
+drop policy if exists "own documents" on public.documents;
+drop policy if exists "own messages"  on public.messages;
 
-DROP POLICY IF EXISTS "Users can insert own sessions" ON public.sessions;
-CREATE POLICY "Users can insert own sessions"
-    ON public.sessions FOR INSERT
-    WITH CHECK (auth.uid() = user_id);
+-- Clean up legacy policy names if present
+drop policy if exists "Users can view own sessions" on public.sessions;
+drop policy if exists "Users can insert own sessions" on public.sessions;
+drop policy if exists "Users can update own sessions" on public.sessions;
+drop policy if exists "Users can delete own sessions" on public.sessions;
+drop policy if exists "Users can view documents in own sessions" on public.documents;
+drop policy if exists "Users can insert documents into own sessions" on public.documents;
+drop policy if exists "Users can update documents in own sessions" on public.documents;
+drop policy if exists "Users can delete documents in own sessions" on public.documents;
+drop policy if exists "Users can view messages in own sessions" on public.messages;
+drop policy if exists "Users can insert messages into own sessions" on public.messages;
+drop policy if exists "Users can update messages in own sessions" on public.messages;
+drop policy if exists "Users can delete messages in own sessions" on public.messages;
 
-DROP POLICY IF EXISTS "Users can update own sessions" ON public.sessions;
-CREATE POLICY "Users can update own sessions"
-    ON public.sessions FOR UPDATE
-    USING (auth.uid() = user_id)
-    WITH CHECK (auth.uid() = user_id);
+create policy "own sessions"  on public.sessions  for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "own documents" on public.documents for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "own messages"  on public.messages  for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
-DROP POLICY IF EXISTS "Users can delete own sessions" ON public.sessions;
-CREATE POLICY "Users can delete own sessions"
-    ON public.sessions FOR DELETE
-    USING (auth.uid() = user_id);
+-- 6. ATOMIC JOB CLAIM RPC FOR DOCUMENT WORKER
+create or replace function public.claim_next_document_job(p_worker text, p_stale_after interval default '10 minutes')
+returns setof public.documents
+language plpgsql security definer set search_path = public as $$
+begin
+  return query
+  update public.documents d
+     set status = 'extracting', locked_by = p_worker, locked_at = now(),
+         attempts = d.attempts + 1, updated_at = now()
+   where d.id = (
+     select id from public.documents
+      where attempts < 3 and (
+            status = 'queued'
+         or (status in ('extracting','embedding','analyzing') and locked_at < now() - p_stale_after))
+      order by created_at
+      for update skip locked
+      limit 1)
+  returning d.*;
+end $$;
 
--- Documents policies (check ownership via join to sessions)
-DROP POLICY IF EXISTS "Users can view documents in own sessions" ON public.documents;
-CREATE POLICY "Users can view documents in own sessions"
-    ON public.documents FOR SELECT
-    USING (
-        EXISTS (
-            SELECT 1 FROM public.sessions
-            WHERE public.sessions.id = public.documents.session_id
-            AND public.sessions.user_id = auth.uid()
-        )
-    );
+revoke all on function public.claim_next_document_job(text, interval) from public, anon, authenticated;
+grant execute on function public.claim_next_document_job(text, interval) to service_role;
 
-DROP POLICY IF EXISTS "Users can insert documents into own sessions" ON public.documents;
-CREATE POLICY "Users can insert documents into own sessions"
-    ON public.documents FOR INSERT
-    WITH CHECK (
-        EXISTS (
-            SELECT 1 FROM public.sessions
-            WHERE public.sessions.id = public.documents.session_id
-            AND public.sessions.user_id = auth.uid()
-        )
-    );
+-- Explicit table & schema grants for service_role and authenticated users
+grant usage on schema public to anon, authenticated, service_role;
+grant all on table public.sessions, public.documents, public.messages to service_role;
+grant select, insert, update, delete on table public.sessions, public.documents, public.messages to authenticated;
 
-DROP POLICY IF EXISTS "Users can update documents in own sessions" ON public.documents;
-CREATE POLICY "Users can update documents in own sessions"
-    ON public.documents FOR UPDATE
-    USING (
-        EXISTS (
-            SELECT 1 FROM public.sessions
-            WHERE public.sessions.id = public.documents.session_id
-            AND public.sessions.user_id = auth.uid()
-        )
-    )
-    WITH CHECK (
-        EXISTS (
-            SELECT 1 FROM public.sessions
-            WHERE public.sessions.id = public.documents.session_id
-            AND public.sessions.user_id = auth.uid()
-        )
-    );
-
-DROP POLICY IF EXISTS "Users can delete documents in own sessions" ON public.documents;
-CREATE POLICY "Users can delete documents in own sessions"
-    ON public.documents FOR DELETE
-    USING (
-        EXISTS (
-            SELECT 1 FROM public.sessions
-            WHERE public.sessions.id = public.documents.session_id
-            AND public.sessions.user_id = auth.uid()
-        )
-    );
-
--- Messages policies (check ownership via join to sessions)
-DROP POLICY IF EXISTS "Users can view messages in own sessions" ON public.messages;
-CREATE POLICY "Users can view messages in own sessions"
-    ON public.messages FOR SELECT
-    USING (
-        EXISTS (
-            SELECT 1 FROM public.sessions
-            WHERE public.sessions.id = public.messages.session_id
-            AND public.sessions.user_id = auth.uid()
-        )
-    );
-
-DROP POLICY IF EXISTS "Users can insert messages into own sessions" ON public.messages;
-CREATE POLICY "Users can insert messages into own sessions"
-    ON public.messages FOR INSERT
-    WITH CHECK (
-        EXISTS (
-            SELECT 1 FROM public.sessions
-            WHERE public.sessions.id = public.messages.session_id
-            AND public.sessions.user_id = auth.uid()
-        )
-    );
-
-DROP POLICY IF EXISTS "Users can update messages in own sessions" ON public.messages;
-CREATE POLICY "Users can update messages in own sessions"
-    ON public.messages FOR UPDATE
-    USING (
-        EXISTS (
-            SELECT 1 FROM public.sessions
-            WHERE public.sessions.id = public.messages.session_id
-            AND public.sessions.user_id = auth.uid()
-        )
-    )
-    WITH CHECK (
-        EXISTS (
-            SELECT 1 FROM public.sessions
-            WHERE public.sessions.id = public.messages.session_id
-            AND public.sessions.user_id = auth.uid()
-        )
-    );
-
-DROP POLICY IF EXISTS "Users can delete messages in own sessions" ON public.messages;
-CREATE POLICY "Users can delete messages in own sessions"
-    ON public.messages FOR DELETE
-    USING (
-        EXISTS (
-            SELECT 1 FROM public.sessions
-            WHERE public.sessions.id = public.messages.session_id
-            AND public.sessions.user_id = auth.uid()
-        )
-    );
+-- Reload PostgREST schema cache
+notify pgrst, 'reload schema';

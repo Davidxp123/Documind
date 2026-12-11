@@ -8,8 +8,9 @@ def retrieve_node(state: RAGState) -> RAGState:
     if state.get("snippets") and state.get("workspace_id") == "bypass":
         return state
 
-    results = pinecone_store.query(
-        workspace_id=state["workspace_id"],
+    results = pinecone_store._query_sync(
+        user_id=state["workspace_id"],
+        session_id=state["workspace_id"],
         query_text=state["query"],
         top_k=6,
         doc_ids=state.get("doc_ids")
