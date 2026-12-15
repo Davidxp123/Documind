@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 175" width="100%" height="175" preserveAspectRatio="none">
+  <defs>
+    
+    <linearGradient id="documindGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0B1020" />
+      <stop offset="35%" stop-color="#312E81" />
+      <stop offset="70%" stop-color="#7C3AED" />
+      <stop offset="100%" stop-color="#22D3EE" />
+    </linearGradient>
+
+    
+    
+    <clipPath id="tallerWaveClip">
+      <path d="M 0 132 Q 150 92, 300 132 T 600 132 T 900 132 T 1200 132 T 1500 132 T 1800 132 T 2100 132 T 2400 132 L 2400 0 L 0 0 Z">
+        <animateTransform attributeName="transform" type="translate" from="0 0" to="-600 0" dur="1s" repeatCount="indefinite" />
+      </path>
+    </clipPath>
+
+    
+    <path id="backWave" d="M 0 136 Q 150 96, 300 136 T 600 136 T 900 136 T 1200 136 T 1500 136 T 1800 136 T 2100 136 T 2400 136 L 2400 0 L 0 0 Z" />
+  </defs>
+
+  
+  <use href="#backWave" fill="url(#documindGrad)" opacity="0.45">
+    <animateTransform attributeName="transform" type="translate" from="-300 0" to="-900 0" dur="1s" repeatCount="indefinite" />
+  </use>
+
+  
+  <rect width="1200" height="175" fill="url(#documindGrad)" clip-path="url(#tallerWaveClip)" />
+
+  
+  <text x="600" y="64" text-anchor="middle" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, &#39;Segoe UI&#39;, Helvetica, Arial, sans-serif" font-size="42" font-weight="700">
+    DocuMind
+  </text>
+
+  
+  <text x="600" y="98" text-anchor="middle" fill="#FFFFFF" fill-opacity="0.92" font-family="-apple-system, BlinkMacSystemFont, &#39;Segoe UI&#39;, Helvetica, Arial, sans-serif" font-size="18" font-weight="400">
+    Grounded answers · Cited sources · Built to scale
+  </text>
+</svg>

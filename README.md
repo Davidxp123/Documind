@@ -1,81 +1,100 @@
-# DocuMind
+<p align="center">
+  <img src="gemini-svg.svg" alt="DocuMind — Chat with your documents. Grounded answers, cited sources, built to scale." width="100%" />
+</p>
+<!-- Glowing Cyber-Cyan Accent Divider -->
+<p align="center">
+  <img src="https://capsule-render.vercel.app/api?type=soft&height=4&color=0:090D16,25:6366F1,50:22D3EE,75:6366F1,100:090D16" width="100%" />
+</p>
 
-**A full-stack Retrieval-Augmented Generation (RAG) workspace for document intelligence.**
+<!-- Terminal Typing Sub-header -->
+<p align="center">
+  <img src="https://readme-typing-svg.demolab.com/?font=JetBrains+Mono&weight=600&size=16&duration=3200&pause=700&color=38BDF8&center=true&vCenter=true&width=760&height=42&lines=Chat+with+your+documents+%E2%80%94+answers+you+can+verify;Every+claim+cites+the+exact+file%2C+page%2C+or+slide;Automatic+insights%3A+summaries%2C+keywords%2C+timelines%2C+entities;Distraction-free+workspace+%E2%80%94+accurate+answers+in+seconds" alt="DocuMind animated highlights" />
+</p>
+<div align="center">
 
-Upload documents into isolated workspaces, get instant summaries, keywords, timelines and entities, and chat with your files through answers grounded strictly in their content, with citations.
+# 
+A RAG workspace that turns uploaded files into searchable knowledge, automatic insights and conversations that always point back to the source.
 
-![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-15-000000?logo=nextdotjs&logoColor=white)
-![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
-![LangGraph](https://img.shields.io/badge/LangGraph-orchestration-1C3C3C)
+![Supabase](https://img.shields.io/badge/Supabase-Auth%20%7C%20Postgres%20%7C%20Storage-3ECF8E?logo=supabase&logoColor=white)
 ![Pinecone](https://img.shields.io/badge/Pinecone-vector%20DB-000000)
 
-<!-- Add a screenshot or demo GIF here, e.g.:
-![DocuMind workspace](docs/screenshot.png)
--->
+[Features](#features) · [How it works](#how-it-works) · [Getting started](#getting-started) · [Configuration](#configuration) · [Deployment](#deployment)
+
+</div>
+
+<!-- ![DocuMind workspace](docs/screenshot.png) -->
 
 ---
 
-## Table of Contents
+## Why DocuMind
 
-- [Features](#features)
-- [Architecture](#architecture)
-- [Tech Stack](#tech-stack)
-- [Project Structure](#project-structure)
-- [Getting Started](#getting-started)
-- [Configuration](#configuration)
-- [Deployment](#deployment)
-
----
+- **Answers you can verify.** Every response is generated only from your documents and cites the file and the page, slide or sheet it came from.
+- **Instant uploads.** Files are accepted immediately and processed in the background, with a live status timeline.
+- **Isolated by design.** Documents, vectors and conversations are scoped per user and per session.
+- **Stateless and resilient.** No data lives on the server's disk, so restarts and redeploys lose nothing and the service can scale out.
 
 ## Features
 
-- **Session-based workspaces:** create, rename and delete sessions to keep document collections and conversations isolated per project.
-- **Multi-format ingestion:** PDF, DOCX, XLSX/XLS/CSV, PPTX, HTML, images (PNG, JPG, WEBP, BMP, TIFF) and plain text through a single upload flow.
-- **OCR fallback:** scanned PDF pages and images are processed with Tesseract when native text extraction falls short.
-- **Semantic search:** document chunks are embedded locally and stored in a Pinecone serverless index for similarity retrieval.
-- **Grounded, cited answers:** responses are generated only from retrieved context (via Groq) and reference the source file and page, slide or sheet.
-- **Automatic insights:** every document receives an executive summary, keywords, a timeline and named entities.
-- **Graceful degradation:** if the LLM or vector store is unavailable, the app falls back to local extractive summarization and keyword-frequency heuristics instead of failing.
-- **Persistent chat history:** conversations are stored per session and restored on return.
+- **Session workspaces:** create, rename and delete sessions to keep projects separate.
+- **Multi-format ingestion:** PDF, DOCX, XLSX/CSV, PPTX, HTML, plain text and images.
+- **OCR:** scanned pages and images via Tesseract, with a Gemini vision fallback.
+- **Automatic insights:** summary, keywords, timeline and named entities for every document.
+- **Streaming chat:** tokens arrive as they are generated, with persistent history.
+- **Fault tolerance:** provider fallback, retries with backoff, per-user rate limits and stuck-job recovery.
 
 ---
 
-## Architecture
+## How it works
+
+**Ingestion** runs in the background so uploads never block the API.
 
 ```mermaid
 flowchart LR
-    subgraph Ingestion
-        A[Upload] --> B[Text extraction<br/>+ OCR fallback]
-        B --> C[Chunking]
-        C --> D[Local embeddings<br/>bge-small-en-v1.5]
-        D --> E[(Pinecone)]
-        B --> F[Insights via Groq<br/>summary / keywords / timeline / entities]
-    end
+    A([Upload]) --> B[Object storage<br/>Supabase Storage]
+    B --> C[Job queue<br/>Postgres]
+    C --> D[Worker<br/>extract, chunk, embed]
+    D --> E[(Vector index<br/>Pinecone)]
+    D --> F[(Status and insights<br/>Postgres)]
 
-    subgraph Query
-        Q[User question] --> R[Filename-targeted extraction<br/>+ vector search<br/>+ direct-file fallback]
-        E --> R
-        R --> G[Groq: grounded answer<br/>with citations]
-        G --> H[(Chat history)]
-    end
+    classDef edge fill:#E8F0FE,stroke:#4285F4,color:#111
+    classDef store fill:#E6F4EA,stroke:#34A853,color:#111
+    classDef work fill:#F3E8FD,stroke:#9334E6,color:#111
+    class A edge
+    class B,E,F store
+    class C,D work
 ```
 
-**Ingestion**
+**Query** retrieves only what is relevant, then generates a cited answer.
 
-1. A document is uploaded to a workspace session, stored on disk and queued for background processing.
-2. Text is extracted per format (with OCR fallback) and split into overlapping chunks.
-3. Chunks are embedded locally and upserted into Pinecone, scoped by workspace and document ID.
-4. The full text is summarized into insights via Groq, with a local NLP fallback.
+```mermaid
+flowchart LR
+    Q([Question]) --> R[Retrieve<br/>top-k chunks]
+    R --> L[Generate<br/>Groq, Gemini fallback]
+    L --> S([Streamed answer<br/>with citations])
+    S --> H[(Chat history<br/>Postgres)]
 
-**Query**
+    classDef edge fill:#E8F0FE,stroke:#4285F4,color:#111
+    classDef store fill:#E6F4EA,stroke:#34A853,color:#111
+    classDef work fill:#F3E8FD,stroke:#9334E6,color:#111
+    class Q,S edge
+    class H store
+    class R,L work
+```
 
-1. A question is answered by combining filename-targeted extraction, vector similarity search and a direct-file fallback into one context set.
-2. The context is passed to Groq to produce a grounded, cited answer.
-3. The question and answer are saved to the session's chat history.
+The API and worker are stateless. Files, metadata and vectors live in managed services, and the worker claims jobs atomically so multiple workers can run safely.
 
-Both pipelines are orchestrated with **LangGraph**.
+### Design highlights
+
+| Concern | Approach |
+| --- | --- |
+| **Responsiveness** | Uploads are streamed to storage and queued. Parsing and embedding never run in the request path. |
+| **Memory safety** | Page-by-page parsing, batched embedding, size and page caps, and per-document timeouts. |
+| **Reliability** | Atomic job claiming, attempt limits and stale-job recovery. Every document ends as `ready` or `failed`. |
+| **Scalability** | The worker runs embedded or as a standalone service, switched by an environment variable. |
+| **Availability** | Lightweight `/health` endpoint, in-app keep-alive and external uptime monitoring. |
 
 ---
 
@@ -83,10 +102,58 @@ Both pipelines are orchestrated with **LangGraph**.
 
 | Layer | Technologies |
 | --- | --- |
-| **Frontend** | Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS, Zustand, TanStack Query, react-dropzone, react-markdown, Recharts, hls.js |
-| **Backend** | FastAPI (async), Uvicorn, SQLAlchemy (async) with SQLite (aiosqlite), LangGraph |
-| **AI / Retrieval** | Groq (answer generation, insight extraction), Pinecone (serverless vector store), sentence-transformers `BAAI/bge-small-en-v1.5` (local embeddings), LangChain `RecursiveCharacterTextSplitter` |
-| **Document Parsing** | PyMuPDF, python-docx, pandas + openpyxl, python-pptx, BeautifulSoup, Pillow + Tesseract OCR |
+| **Frontend** | Next.js 15, React 19, TypeScript, Tailwind CSS, Zustand, TanStack Query |
+| **Backend** | FastAPI (async), Gunicorn / Uvicorn, LangGraph |
+| **Data** | Supabase Postgres, Storage and Auth, Pinecone serverless |
+| **AI** | Groq, Gemini, `fastembed` with `BAAI/bge-small-en-v1.5` (384-dim) |
+| **Parsing** | PyMuPDF, python-docx, pandas, python-pptx, BeautifulSoup, Tesseract |
+
+---
+
+## Getting Started
+
+**Prerequisites:** Python 3.12, Node.js 18+, a Supabase project, a Pinecone serverless index (`docmind-index`, 384 dimensions, cosine) and a Groq API key.
+
+1. **Prepare Supabase.** Run `backend/schema.sql` in the SQL editor and create a private storage bucket named `documents`.
+2. **Configure.** Copy `backend/.env.example` to `backend/.env` and fill in your keys. Add the Supabase URL and anon key to the frontend environment.
+3. **Verify.** Run `backend/scripts/verify_supabase.py`. Every check should pass.
+4. **Run.** Start the FastAPI backend and the Next.js frontend. For a production-style setup, build the frontend into the backend with `build_frontend.py` and serve everything from one service.
+
+The API is documented interactively at `/docs`.
+
+---
+
+## Configuration
+
+The full list lives in `backend/.env.example`. The essentials:
+
+| Variable | Description |
+| --- | --- |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Supabase project and server-side key |
+| `SUPABASE_STORAGE_BUCKET` | Private bucket for uploads (default `documents`) |
+| `PINECONE_API_KEY`, `PINECONE_INDEX_NAME` | Vector store credentials and index |
+| `GROQ_API_KEY`, `GEMINI_API_KEY` | Primary LLM and fallback / vision OCR |
+| `ALLOWED_ORIGINS` | Allowed CORS origins |
+| `MAX_UPLOAD_MB` | Maximum upload size |
+| `RUN_EMBEDDED_WORKER`, `DOC_WORKER_CONCURRENCY` | Worker mode and parallelism |
+| `KEEP_ALIVE_ENABLED`, `KEEP_ALIVE_INTERVAL_SECONDS` | In-app keep-alive (interval must stay under 900) |
+| `OCR_BACKEND` | `auto`, `tesseract`, `gemini` or `disabled` |
+
+---
+
+## Deployment
+
+DocuMind ships as a single service, tuned for **Render**: the API serves the built frontend, with the backend as the root directory and Gunicorn running Uvicorn workers.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `/health` | Instant liveness check (GET and HEAD) for uptime monitors |
+| `/ready` | Reports readiness: model loaded, schema verified, configuration present |
+| `/admin/metrics` | Queue depth, memory and keep-alive stats (requires `ADMIN_TOKEN`) |
+
+**Staying awake.** Free instances sleep after about 15 minutes of inactivity. Point an external monitor at `/health` every 5 minutes. The in-app keep-alive is a backup and cannot wake a sleeping service. A paid always-on instance removes cold starts entirely.
+
+**Scaling.** Add memory, then raise `WEB_CONCURRENCY` and `DOC_WORKER_CONCURRENCY`. When ready, run the worker as its own service (`python -m app.worker`) and set `RUN_EMBEDDED_WORKER=false` on the web service.
 
 ---
 
@@ -96,102 +163,23 @@ Both pipelines are orchestrated with **LangGraph**.
 documind/
 ├── backend/
 │   ├── app/
-│   │   ├── api/v1/
-│   │   │   ├── api.py                 # Router aggregation
-│   │   │   └── endpoints/
-│   │   │       ├── workspaces.py      # Workspace and session CRUD
-│   │   │       └── documents.py       # Upload, query, document CRUD
-│   │   ├── core/
-│   │   │   ├── config.py              # Settings and env loading
-│   │   │   └── database.py            # Async engine and schema migration
-│   │   ├── graph/
-│   │   │   ├── state.py               # LangGraph state definitions
-│   │   │   ├── nodes.py               # Graph node functions
-│   │   │   └── workflow.py            # Compiled query and ingestion graphs
-│   │   ├── models/
-│   │   │   ├── db_models.py           # SQLAlchemy ORM models
-│   │   │   └── schemas.py             # Pydantic schemas
-│   │   ├── services/
-│   │   │   ├── document_processor.py  # Format-specific extraction and chunking
-│   │   │   ├── pinecone_store.py      # Vector store client
-│   │   │   ├── groq_client.py         # LLM answer generation
-│   │   │   ├── insights_extractor.py  # Summary, keywords, timeline, entities
-│   │   │   └── rag_service.py         # Bridges API layer to LangGraph pipelines
-│   │   └── main.py                    # FastAPI entrypoint
-│   ├── storage/                       # Uploaded files and SQLite DB (gitignored)
-│   └── requirements.txt
-├── frontend/
-│   ├── src/
-│   │   ├── app/                       # Landing, about, pricing, product pages
-│   │   │   └── workspace/[workspaceId]/page.tsx   # Main workspace UI
-│   │   └── components/                # Navbar, background video, landing sections
-│   └── package.json
-├── build_frontend.py                  # Builds and syncs static frontend into backend/public
-└── README.md
+│   │   ├── api/v1/       # Routes
+│   │   ├── core/         # Config, auth, rate limiting
+│   │   ├── graph/        # LangGraph workflows
+│   │   ├── services/     # Parsing, vector store, LLM, insights
+│   │   ├── worker.py     # Background job worker
+│   │   └── main.py       # Entrypoint and lifespan
+│   ├── scripts/          # Setup verification
+│   └── schema.sql        # Database schema
+├── frontend/             # Next.js app
+└── build_frontend.py     # Bundles the frontend into the backend
 ```
 
 ---
 
-## Getting Started
+## Security
 
-### Prerequisites
-
-- Python 3.11+
-- Node.js 18+
-- A [Groq](https://console.groq.com/) API key
-- A [Pinecone](https://www.pinecone.io/) API key
-- [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) installed and available on your `PATH` (required for scanned PDFs and images)
-
-### Backend
-
-```bash
-cd backend
-python -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-```
-
-Create `backend/.env`:
-
-```env
-GROQ_API_KEY=your_groq_api_key
-PINECONE_API_KEY=your_pinecone_api_key
-PINECONE_INDEX_NAME=docmind-index
-```
-
-Start the server:
-
-```bash
-uvicorn app.main:app --reload
-```
-
-API: `http://localhost:8000` | Interactive docs: `http://localhost:8000/docs`
-
-### Frontend
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-App: `http://localhost:3000`
-
-> **Note:** the frontend currently expects the backend at a fixed base URL. Configure it through your own environment variable, for example `NEXT_PUBLIC_API_URL`.
-
----
-
-## Configuration
-
-| Variable | Required | Description |
-| --- | --- | --- |
-| `GROQ_API_KEY` | Yes | Groq API key for answer generation and insights |
-| `PINECONE_API_KEY` | Yes | Pinecone API key |
-| `PINECONE_INDEX_NAME` | No | Pinecone index name (default: `docmind-index`) |
-| `SUPABASE_URL` | Production | Supabase project URL |
-| `SUPABASE_SERVICE_ROLE_KEY` | Production | Supabase service role secret |
-| `GEMINI_API_KEY` | No | Legacy fallback key |
-| `KEEPALIVE_INTERVAL_SECONDS` | No | Keep-alive ping interval in seconds (default: `600`, keep under `900`) |
-| `PYTHON_VERSION` | Recommended (Render) | Set to `3.12.8` for reliable PyMuPDF, sentence-transformers and PyTorch Linux wheels |
-
----
+- Supabase JWT verification on every protected route, with identity derived server-side.
+- Per-user scoping across sessions, files, messages and vector namespaces, plus Row Level Security as defense in depth.
+- Uploads validated by size, extension and file signature; private storage bucket.
+- Restricted CORS, clean error responses and secrets kept in environment variables.
